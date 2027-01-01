@@ -142,6 +142,31 @@ Add-T 'Bez klawiszy przełączających' 'Długi Num Lock' @(Reg "$acc\ToggleKeys
         </Setter.Value>
       </Setter>
     </Style>
+    <Style TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Border x:Name="row" Background="Transparent" CornerRadius="6" Padding="4,3">
+              <StackPanel Orientation="Horizontal">
+                <Border x:Name="track" Width="34" Height="18" CornerRadius="9" Background="#3A4A5C" VerticalAlignment="Top" Margin="0,2,6,0">
+                  <Ellipse x:Name="knob" Width="12" Height="12" Fill="#FFFFFF" HorizontalAlignment="Left" Margin="3,0"/>
+                </Border>
+                <ContentPresenter/>
+              </StackPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="track" Property="Background" Value="#1F9E8B"/>
+                <Setter TargetName="knob" Property="HorizontalAlignment" Value="Right"/>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="row" Property="Background" Value="#223142"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="row" Property="Background" Value="#2B3D50"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
   </Window.Resources>
   <DockPanel Margin="18">
     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
@@ -159,6 +184,12 @@ Add-T 'Bez klawiszy przełączających' 'Długi Num Lock' @(Reg "$acc\ToggleKeys
       <TextBox x:Name="Log" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
                Background="#17212C" Foreground="#F2F5F8" BorderThickness="0" Padding="8"/>
     </DockPanel>
+    <Border x:Name="Banner" DockPanel.Dock="Bottom" Visibility="Collapsed" Background="#F2B84B" CornerRadius="8" Padding="16,10" Margin="0,12,0,0">
+      <DockPanel>
+        <Button x:Name="Restart" DockPanel.Dock="Right" Content="Uruchom ponownie teraz" Background="#17212C" Margin="0"/>
+        <TextBlock Text="Uruchom komputer ponownie, żeby zobaczyć wszystkie zmiany" Foreground="#17212C" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/>
+      </DockPanel>
+    </Border>
     <Viewbox StretchDirection="DownOnly" VerticalAlignment="Top">
       <UniformGrid x:Name="Columns" Columns="5" Width="1500"/>
     </Viewbox>
@@ -187,9 +218,9 @@ foreach ($group in 'Prywatność', 'Gry i wydajność', 'System i porządki', 'E
     [void]$col.Children.Add($head)
     foreach ($t in $tweaks | Where-Object { $_.Cat -eq $group }) {
         $box = New-Object Windows.Controls.CheckBox
-        $box.Margin = '0,0,0,8'
+        $box.Margin = '0,0,0,2'
         $label = New-Object Windows.Controls.StackPanel
-        $label.Margin = '4,-2,0,0'; $label.Width = 235
+        $label.Margin = '4,-2,0,0'; $label.Width = 220
         [void]$label.Children.Add((Text $t.Name 14 '#F2F5F8'))
         [void]$label.Children.Add((Text $t.Desc 11.5 '#B4C2CF'))
         $box.Content = $label
@@ -198,6 +229,9 @@ foreach ($group in 'Prywatność', 'Gry i wydajność', 'System i porządki', 'E
     }
     [void]$window.FindName('Columns').Children.Add($card)
 }
+$window.FindName('Restart').Add_Click({
+    if ([Windows.MessageBox]::Show('Zapisz otwarte pliki. Uruchomić ponownie teraz?', 'Nexus Tweaks', 'YesNo', 'Question') -eq 'Yes') { Restart-Computer }
+})
 $window.FindName('Close').Add_Click({ $window.Close() })
 $window.Add_KeyDown({ if ($_.Key -eq 'Escape') { $window.Close() } })
 
@@ -251,7 +285,8 @@ function Invoke-Tweaks([bool]$apply) {
             Write-Log "OK: $($t.Name)"
         } catch { Write-Log "BŁĄD: $($t.Name): $($_.Exception.Message)" }
     }
-    Write-Log 'Gotowe. Uruchom komputer ponownie, żeby wszystko zadziałało.'
+    Write-Log 'Gotowe.'
+    $window.FindName('Banner').Visibility = 'Visible'
 }
 
 function Select-Tag($tag) { foreach ($t in $tweaks) { $t.Box.IsChecked = $t.Tag.Contains($tag) } }
