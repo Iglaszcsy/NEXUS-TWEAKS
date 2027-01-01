@@ -25,6 +25,14 @@ $cdm = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
 $theme = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
 $menu = 'HKCU:\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}'
 
+$dx = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
+function Set-Swap($v) {
+    if (-not (Test-Path $dx)) { New-Item $dx -Force | Out-Null }
+    $old = (Get-ItemProperty $dx -ErrorAction SilentlyContinue).DirectXUserGlobalSettings
+    $rest = "$old" -replace 'SwapEffectUpgradeEnable=\d;', ''
+    Set-ItemProperty $dx DirectXUserGlobalSettings "${rest}SwapEffectUpgradeEnable=$v;" -ErrorAction Stop
+}
+
 $tweaks = @(
     T 'Prywatność' 'Ogranicz telemetrię' 'Mniej danych diagnostycznych dla Microsoftu' @(
         Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'AllowTelemetry' 0 $null) -tag 'P'
@@ -39,6 +47,11 @@ $tweaks = @(
     T 'Prywatność' 'Szukaj w Start bez internetu' 'Wyłącza wyniki z Bing w menu Start' @(
         Reg 'HKCU:\Software\Policies\Microsoft\Windows\Explorer' 'DisableSearchBoxSuggestions' 1 $null) -tag 'P'
 
+    T 'Gry i wydajność' 'Mniejsze opóźnienie w oknie' 'Windows 11, gry DX10/11 w oknie i bez ramek' -do { Set-Swap 1 } -undo { Set-Swap 0 } -tag 'G'
+    T 'Gry i wydajność' 'Sprzętowe planowanie GPU' 'Efekt zależy od karty, potrzebne do Frame Generation. Restart' @(
+        Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'HwSchMode' 2 1) -tag 'G'
+    T 'Gry i wydajność' 'Wyłącz integralność pamięci' 'Może dodać FPS, ale OSŁABIA ochronę. Niektóre anty-cheaty jej wymagają. Restart' @(
+        Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity' 'Enabled' 0 1)
     T 'Gry i wydajność' 'Włącz tryb gry' 'Windows daje grom pierwszeństwo' @(
         Reg 'HKCU:\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 1 $null) -tag 'G'
     T 'Gry i wydajność' 'Wyłącz nagrywanie w tle' 'Wyłącza Game DVR i przechwytywanie' @(
@@ -74,7 +87,7 @@ $tweaks = @(
 [xml]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Nexus Tweaks" Width="1000" Height="700" MinWidth="820" MinHeight="500"
+        Title="Nexus Tweaks" WindowState="Maximized" Width="1000" Height="700" MinWidth="820" MinHeight="500"
         WindowStartupLocation="CenterScreen" Background="#16202B" Foreground="#F2F5F8"
         FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType">
