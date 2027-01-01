@@ -1,458 +1,200 @@
+# WinTweaker - gaming, speed and telemetry tweaks for Windows 10/11
+# Every changed setting is saved first, so option 5 can undo it.
 
-# ============================================================
-# NEXUS TWEAKS V5.0
-# Windows 11 Tweaking Utility
-# Safe, reversible HKCU tweaks
-# ============================================================
+# Restart as administrator in Windows PowerShell 5.1 (needed for restore points)
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $admin -or $PSVersionTable.PSEdition -eq 'Core') {
+    Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+    exit
+}
 
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-[System.Windows.Forms.Application]::EnableVisualStyles()
+$ErrorActionPreference = 'Stop'
+$BackupDir  = Join-Path $env:LOCALAPPDATA 'WinTweaker'
+$BackupFile = Join-Path $BackupDir 'backup.json'
+New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
 
-$ErrorActionPreference = "Stop"
-
-$AppName = "NEXUS TWEAKS"
-$AppVersion = "5.0"
-$DataDir = Join-Path $env:LOCALAPPDATA "NexusTweaks"
-$BackupFile = Join-Path $DataDir "backup.json"
-
-New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
-
-# ---------- COLORS ----------
-$BG = [Drawing.Color]::FromArgb(238, 240, 244)
-$DARK = [Drawing.Color]::FromArgb(25, 28, 35)
-$PANEL = [Drawing.Color]::FromArgb(34, 38, 47)
-$ACCENT = [Drawing.Color]::FromArgb(90, 110, 255)
-$WHITE = [Drawing.Color]::White
-$MUTED = [Drawing.Color]::FromArgb(155, 163, 178)
-
-# ---------- TWEAK DEFINITIONS ----------
-$tweaks = @(
-    @{
-        Name = "Show file extensions"
-        Description = "Display .exe, .png, .txt and other file extensions."
-        Key = "Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
-        Value = "HideFileExt"
-        Data = 0
-        Type = "DWord"
-    },
-    @{
-        Name = "Show hidden files"
-        Description = "Show hidden files and folders in File Explorer."
-        Key = "Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
-        Value = "Hidden"
-        Data = 1
-        Type = "DWord"
-    },
-    @{
-        Name = "Dark app mode"
-        Description = "Use dark mode in supported Windows applications."
-        Key = "Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
-        Value = "AppsUseLightTheme"
-        Data = 0
-        Type = "DWord"
-    },
-    @{
-        Name = "Dark Windows mode"
-        Description = "Use the dark Windows interface."
-        Key = "Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
-        Value = "SystemUsesLightTheme"
-        Data = 0
-        Type = "DWord"
-    },
-    @{
-        Name = "Left taskbar alignment"
-        Description = "Move taskbar icons to the left."
-        Key = "Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
-        Value = "TaskbarAl"
-        Data = 0
-        Type = "DWord"
-    },
-    @{
-        Name = "Hide taskbar widgets"
-        Description = "Turn off the Widgets taskbar button."
-        Key = "Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
-        Value = "TaskbarDa"
-        Data = 0
-        Type = "DWord"
-    },
-    @{
-        Name = "Disable search highlights"
-        Description = "Turn off decorative search highlights."
-        Key = "Software\Microsoft\Windows\CurrentVersion\SearchSettings"
-        Value = "IsDynamicSearchBoxEnabled"
-        Data = 0
-        Type = "DWord"
-    },
-    @{
-        Name = "Disable transparency"
-        Description = "Turn off Windows transparency effects."
-        Key = "Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
-        Value = "EnableTransparency"
-        Data = 0
-        Type = "DWord"
-    },
-    @{
-        Name = "Disable Game DVR capture"
-        Description = "Disable background game recording for this user."
-        Key = "System\GameConfigStore"
-        Value = "GameDVR_Enabled"
-        Data = 0
-        Type = "DWord"
+$script:Backup = @{}
+if (Test-Path $BackupFile) {
+    try {
+        $saved = Get-Content $BackupFile -Raw | ConvertFrom-Json
+        foreach ($p in $saved.PSObject.Properties) { $script:Backup[$p.Name] = $p.Value }
+    } catch {
+        Write-Host "Backup file is damaged: $BackupFile" -ForegroundColor Red
+        Write-Host "Nothing was changed. Keep a copy of that file before deleting it."
+        Read-Host "Press Enter to exit"
+        exit 1
     }
-)
+}
 
-# ---------- BACKUP HELPERS ----------
 function Save-Backup {
-    param($Items)
+    $script:Backup | ConvertTo-Json -Depth 4 | Set-Content $BackupFile -Encoding UTF8
+}
 
-    $backup = @()
+function Invoke-Step([string]$Text, [scriptblock]$Action) {
+    try {
+        & $Action
+        Write-Host "  [OK]   $Text" -ForegroundColor Green
+    } catch {
+        Write-Host "  [FAIL] $Text - $($_.Exception.Message)" -ForegroundColor Red
+    }
+}
 
-    foreach ($item in $Items) {
-        $path = "HKCU:\$($item.Key)"
-        $key = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
-
-        $exists = $false
-        $oldValue = $null
-        $oldKind = "DWord"
-
-        if ($null -ne $key) {
-            if ($key.GetValueNames() -contains $item.Value) {
-                $exists = $true
-                $oldValue = $key.GetValue(
-                    $item.Value,
-                    $null,
-                    [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
-                )
-                $oldKind = $key.GetValueKind($item.Value).ToString()
+function Set-Reg([string]$Path, [string]$Name, $Value, [string]$Kind = 'DWord') {
+    $id = "reg|$Path|$Name"
+    if (-not $script:Backup.ContainsKey($id)) {
+        $old = @{ Type = 'reg'; Path = $Path; Name = $Name; Existed = $false; Value = $null; Kind = $null }
+        if (Test-Path $Path) {
+            $key = Get-Item $Path
+            if ($key.GetValueNames() -contains $Name) {
+                $old.Existed = $true
+                $old.Value = $key.GetValue($Name, $null, 'DoNotExpandEnvironmentNames')
+                $old.Kind = $key.GetValueKind($Name).ToString()
             }
         }
-
-        $backup += [PSCustomObject]@{
-            Key = $item.Key
-            Value = $item.Value
-            Exists = $exists
-            OldValue = $oldValue
-            OldKind = $oldKind
-        }
+        $script:Backup[$id] = $old
+        Save-Backup
     }
-
-    $backup | ConvertTo-Json -Depth 8 |
-        Set-Content -LiteralPath $BackupFile -Encoding UTF8
+    if (-not (Test-Path $Path)) { New-Item -Path $Path -Force | Out-Null }
+    New-ItemProperty -Path $Path -Name $Name -Value $Value -PropertyType $Kind -Force | Out-Null
 }
 
-function Apply-Tweaks {
-    param($Items)
-
-    if ($Items.Count -eq 0) {
-        [Windows.Forms.MessageBox]::Show(
-            "Select at least one tweak first.",
-            $AppName
-        ) | Out-Null
-        return
+function Disable-Svc([string]$Name) {
+    $svc = Get-CimInstance Win32_Service -Filter "Name='$Name'"
+    if (-not $svc) { return }   # not on this PC
+    $id = "svc|$Name"
+    if (-not $script:Backup.ContainsKey($id)) {
+        $script:Backup[$id] = @{ Type = 'svc'; Name = $Name; StartMode = $svc.StartMode; Running = ($svc.State -eq 'Running') }
+        Save-Backup
     }
+    Set-Service -Name $Name -StartupType Disabled
+    if ($svc.State -eq 'Running') { Stop-Service -Name $Name -Force }
+}
 
-    try {
-        Save-Backup -Items $Items
-
-        foreach ($item in $Items) {
-            $path = "HKCU:\$($item.Key)"
-            New-Item -Path $path -Force | Out-Null
-
-            Set-ItemProperty -LiteralPath $path `
-                -Name $item.Value `
-                -Value $item.Data `
-                -Type DWord
-        }
-
-        [Windows.Forms.MessageBox]::Show(
-            "Selected tweaks were applied.`n`nSome changes may require restarting Explorer or signing out.",
-            $AppName,
-            "OK",
-            "Information"
-        ) | Out-Null
-
-    } catch {
-        [Windows.Forms.MessageBox]::Show(
-            "An error occurred:`n$($_.Exception.Message)",
-            $AppName,
-            "OK",
-            "Error"
-        ) | Out-Null
+function New-SafetyPoint {
+    Write-Host "`nCreating restore point..." -ForegroundColor Cyan
+    Invoke-Step "Restore point (Windows allows one per 24 hours)" {
+        Enable-ComputerRestore -Drive "$env:SystemDrive\"
+        Checkpoint-Computer -Description 'Before WinTweaker' -RestorePointType MODIFY_SETTINGS
     }
 }
 
-function Undo-Tweaks {
-    if (!(Test-Path -LiteralPath $BackupFile)) {
-        [Windows.Forms.MessageBox]::Show(
-            "No backup was found.",
-            $AppName
-        ) | Out-Null
-        return
+function Invoke-Gaming {
+    Write-Host "`nGaming tweaks" -ForegroundColor Cyan
+    Invoke-Step "Disable background game recording" {
+        Set-Reg 'HKCU:\System\GameConfigStore' 'GameDVR_Enabled' 0
+        Set-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' 'AppCaptureEnabled' 0
+        Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' 'AllowGameDVR' 0
     }
-
-    $answer = [Windows.Forms.MessageBox]::Show(
-        "Restore the settings saved by the last NEXUS TWEAKS operation?",
-        $AppName,
-        "YesNo",
-        "Question"
-    )
-
-    if ($answer -ne [Windows.Forms.DialogResult]::Yes) {
-        return
+    Invoke-Step "Enable Game Mode" {
+        Set-Reg 'HKCU:\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 1
     }
+    Invoke-Step "Enable GPU scheduling (only works on supported GPUs)" {
+        Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'HwSchMode' 2
+    }
+    Invoke-Step "Disable mouse acceleration" {
+        foreach ($n in 'MouseSpeed', 'MouseThreshold1', 'MouseThreshold2') {
+            Set-Reg 'HKCU:\Control Panel\Mouse' $n '0' 'String'
+        }
+    }
+}
 
-    try {
-        $backup = Get-Content -LiteralPath $BackupFile -Raw |
-            ConvertFrom-Json
+function Invoke-Speed {
+    Write-Host "`nSpeed tweaks" -ForegroundColor Cyan
+    Invoke-Step "High performance power plan (uses more battery)" {
+        if (-not $script:Backup.ContainsKey('power')) {
+            if ((powercfg /getactivescheme) -match '([0-9a-fA-F-]{36})') {
+                $script:Backup['power'] = @{ Type = 'power'; Guid = $Matches[1] }
+                Save-Backup
+            } else { throw "Could not read the current power plan" }
+        }
+        $ErrorActionPreference = 'Continue'
+        powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
+        if ($LASTEXITCODE -ne 0) { throw "This PC does not offer that plan" }
+    }
+    Invoke-Step "Reduce visual effects" {
+        Set-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency' 0
+        Set-Reg 'HKCU:\Control Panel\Desktop\WindowMetrics' 'MinAnimate' '0' 'String'
+        Set-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarAnimations' 0
+    }
+    Invoke-Step "Faster menus" {
+        Set-Reg 'HKCU:\Control Panel\Desktop' 'MenuShowDelay' '100' 'String'
+    }
+    Invoke-Step "Remove startup app delay" {
+        Set-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize' 'StartupDelayInMSec' 0
+    }
+}
 
-        foreach ($item in $backup) {
-            $path = "HKCU:\$($item.Key)"
-            New-Item -Path $path -Force | Out-Null
+function Invoke-Telemetry {
+    Write-Host "`nTelemetry tweaks" -ForegroundColor Cyan
+    Invoke-Step "Lower diagnostic data (Home/Pro still send required data)" {
+        Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'AllowTelemetry' 0
+    }
+    Invoke-Step "Disable telemetry services" {
+        Disable-Svc 'DiagTrack'
+        Disable-Svc 'dmwappushservice'
+    }
+    Invoke-Step "Disable advertising ID and tailored experiences" {
+        Set-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo' 'Enabled' 0
+        Set-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Privacy' 'TailoredExperiencesWithDiagnosticDataEnabled' 0
+    }
+    Invoke-Step "Disable activity history publishing" {
+        Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'PublishUserActivities' 0
+    }
+    Invoke-Step "Disable suggestions and silent app installs" {
+        $cdm = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+        Set-Reg $cdm 'SubscribedContent-338388Enabled' 0
+        Set-Reg $cdm 'SilentInstalledAppsEnabled' 0
+    }
+    Invoke-Step "Disable feedback popups" {
+        Set-Reg 'HKCU:\Software\Microsoft\Siuf\Rules' 'NumberOfSIUFInPeriod' 0
+    }
+}
 
-            if ($item.Exists) {
-                $kind = [Microsoft.Win32.RegistryValueKind]$item.OldKind
-                New-ItemProperty -LiteralPath $path `
-                    -Name $item.Value `
-                    -Value $item.OldValue `
-                    -PropertyType $kind `
-                    -Force | Out-Null
+function Undo-All {
+    if ($script:Backup.Count -eq 0) { Write-Host "Nothing to undo."; return }
+    Write-Host "`nUndoing changes" -ForegroundColor Cyan
+    foreach ($id in @($script:Backup.Keys)) {
+        $b = $script:Backup[$id]
+        Invoke-Step "Restore $id" {
+            if ($b.Type -eq 'reg') {
+                if ($b.Existed) {
+                    New-ItemProperty -Path $b.Path -Name $b.Name -Value $b.Value -PropertyType $b.Kind -Force | Out-Null
+                } elseif ((Test-Path $b.Path) -and ((Get-Item $b.Path).GetValueNames() -contains $b.Name)) {
+                    Remove-ItemProperty -Path $b.Path -Name $b.Name
+                }
+            } elseif ($b.Type -eq 'svc') {
+                $mode = @{ Auto = 'Automatic'; Manual = 'Manual'; Disabled = 'Disabled' }[$b.StartMode]
+                Set-Service -Name $b.Name -StartupType $mode
+                if ($b.Running) { Start-Service -Name $b.Name }
             } else {
-                Remove-ItemProperty -LiteralPath $path `
-                    -Name $item.Value `
-                    -ErrorAction SilentlyContinue
+                $ErrorActionPreference = 'Continue'
+                powercfg /setactive $b.Guid
+                if ($LASTEXITCODE -ne 0) { throw "Could not restore the power plan" }
             }
-        }
-
-        [Windows.Forms.MessageBox]::Show(
-            "Previous settings restored.",
-            $AppName
-        ) | Out-Null
-
-    } catch {
-        [Windows.Forms.MessageBox]::Show(
-            "Restore failed:`n$($_.Exception.Message)",
-            $AppName,
-            "OK",
-            "Error"
-        ) | Out-Null
-    }
-}
-
-# ---------- MAIN WINDOW ----------
-$form = New-Object Windows.Forms.Form
-$form.Text = "$AppName  |  $AppVersion"
-$form.Size = New-Object Drawing.Size(1050, 700)
-$form.MinimumSize = New-Object Drawing.Size(900, 600)
-$form.StartPosition = "CenterScreen"
-$form.BackColor = $BG
-$form.Font = New-Object Drawing.Font("Segoe UI", 9)
-$form.AutoScaleMode = [Windows.Forms.AutoScaleMode]::Dpi
-
-# ---------- HEADER ----------
-$header = New-Object Windows.Forms.Panel
-$header.Dock = "Top"
-$header.Height = 75
-$header.BackColor = $DARK
-$form.Controls.Add($header)
-
-$logo = New-Object Windows.Forms.Label
-$logo.Text = "NEXUS"
-$logo.Font = New-Object Drawing.Font("Segoe UI", 22, [Drawing.FontStyle]::Bold)
-$logo.ForeColor = $WHITE
-$logo.Location = New-Object Drawing.Point(24, 8)
-$logo.AutoSize = $true
-$header.Controls.Add($logo)
-
-$subLogo = New-Object Windows.Forms.Label
-$subLogo.Text = "TWEAKS  /  WINDOWS OPTIMIZER"
-$subLogo.Font = New-Object Drawing.Font("Segoe UI", 8, [Drawing.FontStyle]::Bold)
-$subLogo.ForeColor = $MUTED
-$subLogo.Location = New-Object Drawing.Point(28, 45)
-$subLogo.AutoSize = $true
-$header.Controls.Add($subLogo)
-
-$versionLabel = New-Object Windows.Forms.Label
-$versionLabel.Text = "VERSION $AppVersion"
-$versionLabel.ForeColor = $MUTED
-$versionLabel.AutoSize = $true
-$versionLabel.Location = New-Object Drawing.Point(900, 29)
-$header.Controls.Add($versionLabel)
-
-# ---------- NAVIGATION ----------
-$tabs = New-Object Windows.Forms.TabControl
-$tabs.Dock = "Fill"
-$tabs.Font = New-Object Drawing.Font("Segoe UI", 10, [Drawing.FontStyle]::Bold)
-$form.Controls.Add($tabs)
-
-$tweaksTab = New-Object Windows.Forms.TabPage
-$tweaksTab.Text = "  TWEAKS  "
-$tweaksTab.BackColor = $BG
-$tabs.TabPages.Add($tweaksTab)
-
-$configTab = New-Object Windows.Forms.TabPage
-$configTab.Text = "  CONFIG  "
-$configTab.BackColor = $BG
-$tabs.TabPages.Add($configTab)
-
-$aboutTab = New-Object Windows.Forms.TabPage
-$aboutTab.Text = "  ABOUT  "
-$aboutTab.BackColor = $BG
-$tabs.TabPages.Add($aboutTab)
-
-# ---------- TWEAKS LEFT PANEL ----------
-$leftPanel = New-Object Windows.Forms.Panel
-$leftPanel.Location = New-Object Drawing.Point(15, 15)
-$leftPanel.Size = New-Object Drawing.Size(650, 510)
-$leftPanel.Anchor = "Top,Bottom,Left,Right"
-$leftPanel.BackColor = $WHITE
-$leftPanel.BorderStyle = "FixedSingle"
-$tweaksTab.Controls.Add($leftPanel)
-
-$listTitle = New-Object Windows.Forms.Label
-$listTitle.Text = "WINDOWS TWEAKS"
-$listTitle.Font = New-Object Drawing.Font("Segoe UI", 14, [Drawing.FontStyle]::Bold)
-$listTitle.ForeColor = $DARK
-$listTitle.Location = New-Object Drawing.Point(20, 15)
-$listTitle.AutoSize = $true
-$leftPanel.Controls.Add($listTitle)
-
-$listHint = New-Object Windows.Forms.Label
-$listHint.Text = "Select the settings you want to apply."
-$listHint.ForeColor = [Drawing.Color]::DimGray
-$listHint.Location = New-Object Drawing.Point(22, 47)
-$listHint.AutoSize = $true
-$leftPanel.Controls.Add($listHint)
-
-$list = New-Object Windows.Forms.CheckedListBox
-$list.Location = New-Object Drawing.Point(20, 80)
-$list.Size = New-Object Drawing.Size(605, 400)
-$list.Anchor = "Top,Bottom,Left,Right"
-$list.CheckOnClick = $true
-$list.BorderStyle = "None"
-$list.BackColor = $WHITE
-$list.Font = New-Object Drawing.Font("Segoe UI", 10)
-$list.IntegralHeight = $false
-$list.ItemHeight = 38
-
-foreach ($tweak in $tweaks) {
-    [void]$list.Items.Add($tweak.Name)
-}
-
-$leftPanel.Controls.Add($list)
-
-# ---------- RIGHT PANEL ----------
-$rightPanel = New-Object Windows.Forms.Panel
-$rightPanel.Location = New-Object Drawing.Point(680, 15)
-$rightPanel.Size = New-Object Drawing.Size(300, 510)
-$rightPanel.Anchor = "Top,Bottom,Right"
-$rightPanel.BackColor = $DARK
-$tweaksTab.Controls.Add($rightPanel)
-
-$rightTitle = New-Object Windows.Forms.Label
-$rightTitle.Text = "QUICK ACTIONS"
-$rightTitle.ForeColor = $WHITE
-$rightTitle.Font = New-Object Drawing.Font("Segoe UI", 14, [Drawing.FontStyle]::Bold)
-$rightTitle.Location = New-Object Drawing.Point(20, 20)
-$rightTitle.AutoSize = $true
-$rightPanel.Controls.Add($rightTitle)
-
-function New-ActionButton {
-    param($Text, $Y, $Color)
-
-    $button = New-Object Windows.Forms.Button
-    $button.Text = $Text
-    $button.Location = New-Object Drawing.Point(20, $Y)
-    $button.Size = New-Object Drawing.Size(255, 42)
-    $button.FlatStyle = "Flat"
-    $button.FlatAppearance.BorderSize = 0
-    $button.BackColor = $Color
-    $button.ForeColor = $WHITE
-    $button.Font = New-Object Drawing.Font("Segoe UI", 9, [Drawing.FontStyle]::Bold)
-    $button.Cursor = [Windows.Forms.Cursors]::Hand
-    $rightPanel.Controls.Add($button)
-    return $button
-}
-
-$standardButton = New-ActionButton "STANDARD" 75 $ACCENT
-$minimalButton = New-ActionButton "SELECT ALL" 127 $PANEL
-$clearButton = New-ActionButton "CLEAR SELECTION" 179 $PANEL
-$applyButton = New-ActionButton "APPLY SELECTED" 250 ([Drawing.Color]::FromArgb(45, 155, 105))
-$undoButton = New-ActionButton "UNDO / RESTORE" 302 ([Drawing.Color]::FromArgb(180, 75, 75))
-
-$note = New-Object Windows.Forms.Label
-$note.Text = "NEXUS TWEAKS`n`nChanges are saved to your user registry.`n`nA backup is created before applying tweaks."
-$note.ForeColor = $MUTED
-$note.Location = New-Object Drawing.Point(20, 375)
-$note.Size = New-Object Drawing.Size(255, 100)
-$rightPanel.Controls.Add($note)
-
-# ---------- BUTTON ACTIONS ----------
-$standardButton.Add_Click({
-    $list.SetItemChecked(0, $true)
-    $list.SetItemChecked(1, $true)
-    $list.SetItemChecked(2, $true)
-    $list.SetItemChecked(3, $true)
-    $list.SetItemChecked(4, $true)
-})
-
-$minimalButton.Add_Click({
-    for ($i = 0; $i -lt $list.Items.Count; $i++) {
-        $list.SetItemChecked($i, $true)
-    }
-})
-
-$clearButton.Add_Click({
-    for ($i = 0; $i -lt $list.Items.Count; $i++) {
-        $list.SetItemChecked($i, $false)
-    }
-})
-
-$applyButton.Add_Click({
-    $selected = @()
-
-    for ($i = 0; $i -lt $list.Items.Count; $i++) {
-        if ($list.GetItemChecked($i)) {
-            $selected += $tweaks[$i]
+            $script:Backup.Remove($id)   # failed items stay saved for another try
+            Save-Backup
         }
     }
+}
 
-    Apply-Tweaks -Items $selected
-})
-
-$undoButton.Add_Click({
-    Undo-Tweaks
-})
-
-# ---------- CONFIG TAB ----------
-$configTitle = New-Object Windows.Forms.Label
-$configTitle.Text = "CONFIGURATION"
-$configTitle.Font = New-Object Drawing.Font("Segoe UI", 18, [Drawing.FontStyle]::Bold)
-$configTitle.Location = New-Object Drawing.Point(25, 25)
-$configTitle.AutoSize = $true
-$configTab.Controls.Add($configTitle)
-
-$configText = New-Object Windows.Forms.Label
-$configText.Text = "NEXUS TWEAKS SETTINGS`n`nBackup location:`n$BackupFile`n`nAll included tweaks modify current-user settings (HKCU).`nNo Windows services are disabled.`nNo administrator privileges are intentionally requested."
-$configText.Location = New-Object Drawing.Point(28, 85)
-$configText.Size = New-Object Drawing.Size(700, 180)
-$configText.Font = New-Object Drawing.Font("Segoe UI", 10)
-$configTab.Controls.Add($configText)
-
-# ---------- ABOUT TAB ----------
-$aboutTitle = New-Object Windows.Forms.Label
-$aboutTitle.Text = "NEXUS TWEAKS"
-$aboutTitle.Font = New-Object Drawing.Font("Segoe UI", 24, [Drawing.FontStyle]::Bold)
-$aboutTitle.Location = New-Object Drawing.Point(30, 30)
-$aboutTitle.AutoSize = $true
-$aboutTab.Controls.Add($aboutTitle)
-
-$aboutText = New-Object Windows.Forms.Label
-$aboutText.Text = "Version $AppVersion`n`nA lightweight Windows configuration utility.`n`nFeatures:`n- Reversible user-level tweaks`n- Automatic registry backup`n- Simple interface`n- No third-party modules`n`nNEXUS TWEAKS"
-$aboutText.Location = New-Object Drawing.Point(35, 100)
-$aboutText.Size = New-Object Drawing.Size(600, 250)
-$aboutText.Font = New-Object Drawing.Font("Segoe UI", 11)
-$aboutTab.Controls.Add($aboutText)
-
-# ---------- START ----------
-[void]$form.ShowDialog()
+while ($true) {
+    Write-Host "`n===== WinTweaker =====" -ForegroundColor Yellow
+    Write-Host "1) Gaming tweaks"
+    Write-Host "2) Speed tweaks"
+    Write-Host "3) Telemetry tweaks"
+    Write-Host "4) All of the above"
+    Write-Host "5) Undo everything"
+    Write-Host "0) Exit"
+    $choice = Read-Host "Choose"
+    if ($choice -eq '0') { break }
+    if ($choice -in '1', '2', '3', '4') { New-SafetyPoint }
+    switch ($choice) {
+        '1' { Invoke-Gaming }
+        '2' { Invoke-Speed }
+        '3' { Invoke-Telemetry }
+        '4' { Invoke-Gaming; Invoke-Speed; Invoke-Telemetry }
+        '5' { Undo-All }
+        default { Write-Host "Type a number from 0 to 5." }
+    }
+    if ($choice -in '1', '2', '3', '4', '5') { Write-Host "`nDone. Restart your PC to apply everything." -ForegroundColor Yellow }
+}
